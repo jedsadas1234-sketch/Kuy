@@ -1,125 +1,64 @@
-name: Build Android APK
+name: Build Latest Zip APK
 
 on:
   push:
-    paths:
-      - "source.zip"
-      - ".github/workflows/build-apk.yml"
+    branches: [ "**" ]
+  pull_request:
+    branches: [ "**" ]
   workflow_dispatch:
-    inputs:
-      source_mode:
-        description: "Choose where to get the project"
-        required: true
-        type: choice
-        options:
-          - latest_repo
-          - zip
-        default: latest_repo
-      source_repo:
-        description: "Public GitHub owner/repository (optional; otherwise use repository variable SOURCE_REPO)"
-        required: false
-        type: string
-        default: ""
-      source_zip:
-        description: "ZIP filename in repository when source_mode is zip"
-        required: false
-        type: string
-        default: "source.zip"
-
-permissions:
-  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
-      - name: Checkout workflow repository
+      - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Download latest source from public GitHub repository
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.source_mode == 'latest_repo' }}
-        shell: bash
-        env:
-          SOURCE_REPO_INPUT: ${{ inputs.source_repo }}
-          SOURCE_REPO_VARIABLE: ${{ vars.SOURCE_REPO }}
+      - name: Ensure unzip is available
+        run: command -v unzip >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y unzip)
+
+      - name: Find and unzip latest zip file
         run: |
-          set -euo pipefail
-          SOURCE_REPO="${SOURCE_REPO_INPUT:-$SOURCE_REPO_VARIABLE}"
-          if [[ ! "$SOURCE_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
-            echo "Enter owner/repository in source_repo or set the repository variable SOURCE_REPO."
-            exit 1
+          mkdir -p extracted
+          LATEST_ZIP=$(ls -t *.zip 2>/dev/null | head -n 1)
+          if [ -z "$LATEST_ZIP" ]; then
+            LATEST_ZIP=$(find . -maxdepth 3 -name "*.zip" -printf '%T@ %p\n' | sort -nr | head -n 1 | cut -d' ' -f2-)
           fi
-          branch="$(curl -fsSL "https://api.github.com/repos/${SOURCE_REPO}" | jq -r '.default_branch')"
-          if [[ -z "$branch" || "$branch" == "null" ]]; then
-            echo "Could not determine default branch for ${SOURCE_REPO}"
-            exit 1
-          fi
-          curl -fL "https://github.com/${SOURCE_REPO}/archive/refs/heads/${branch}.zip" -o source.zip
-          echo "Downloaded latest source from ${SOURCE_REPO} (branch: ${branch})"
+          echo "Using latest zip: $LATEST_ZIP"
+          test -n "$LATEST_ZIP"
+          unzip -o "$LATEST_ZIP" -d extracted
 
-      - name: Use ZIP uploaded to this repository
-        if: ${{ github.event_name == 'push' || inputs.source_mode == 'zip' }}
-        shell: bash
-        env:
-          SOURCE_ZIP: ${{ inputs.source_zip || 'source.zip' }}
-        run: |
-          set -euo pipefail
-          test -f "$SOURCE_ZIP" || {
-            echo "Missing $SOURCE_ZIP. Upload your project ZIP to the repository root and commit it."
-            exit 1
-          }
-          cp "$SOURCE_ZIP" source.zip
-
-      - name: Unzip project on Ubuntu
-        run: |
-          set -euo pipefail
-          mkdir -p workspace
-          unzip -q source.zip -d workspace
-          echo "Extracted project:"
-          find workspace -maxdepth 3 -type f | head -80
-
-      - name: Locate Gradle project
-        id: project
-        shell: bash
-        run: |
-          set -euo pipefail
-          wrapper="$(find workspace -type f -name gradlew -print -quit)"
-          if [[ -z "$wrapper" ]]; then
-            echo "No gradlew found in the ZIP. Include the Gradle wrapper in your project."
-            exit 1
-          fi
-          project_dir="$(dirname "$wrapper")"
-          echo "dir=$project_dir" >> "$GITHUB_OUTPUT"
-          chmod +x "$wrapper"
-          echo "Gradle project: $project_dir"
-
-      - name: Set up Java
+      - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
-          distribution: temurin
-          java-version: "17"
-
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK packages
-        run: |
-          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+          java-version: '17'
+          distribution: 'temurin'
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build debug APK
-        working-directory: ${{ steps.project.outputs.dir }}
+      - name: Build Debug APK
         run: |
-          set -euo pipefail
-          ./gradlew --no-daemon assembleDebug
+          if [ -f "extracted/build.gradle.kts" ]; then
+            PROJ_DIR="extracted"
+          elif [ -f "extracted/BTKeyboard/build.gradle.kts" ]; then
+            PROJ_DIR="extracted/BTKeyboard"
+          else
+            PROJ_DIR=$(find extracted -maxdepth 2 -name "build.gradle.kts" -printf '%h\n' | head -n 1)
+          fi
+          echo "Building project in: $PROJ_DIR"
+          if [ -f "$PROJ_DIR/gradlew" ]; then
+            chmod +x "$PROJ_DIR/gradlew"
+            "$PROJ_DIR/gradlew" -p "$PROJ_DIR" assembleDebug --stacktrace
+          else
+            gradle -p "$PROJ_DIR" assembleDebug --stacktrace
+          fi
+          mkdir -p apk-out
+          find "$PROJ_DIR" -path "*/outputs/apk/debug/*.apk" -exec cp {} apk-out/ \;
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: tablet-bluetooth-keyboard-apk
-          path: ${{ steps.project.outputs.dir }}/**/build/outputs/apk/**/*.apk
-          if-no-files-found: error
-          retention-days: 14
- 
+          name: BTKeyboard-debug-apk
+          path: apk-out/*.apk
