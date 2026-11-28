@@ -15,6 +15,29 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # Finds whatever .zip is sitting at the repo root (the project zip you
+      # uploaded) and extracts it fresh on every run - upload a new zip,
+      # push, done. No manual unzip step on your side, ever.
+      - name: Unzip project
+        run: |
+          ZIP_FILE=$(find . -maxdepth 1 -iname "*.zip" | sort | tail -n1)
+          if [ -z "$ZIP_FILE" ]; then
+            echo "::error::No .zip file found at repo root - upload the project zip to the repo root (keep only one .zip there)."
+            exit 1
+          fi
+          echo "Found zip: $ZIP_FILE"
+          mkdir -p extracted
+          unzip -oq "$ZIP_FILE" -d extracted
+
+          # the zip may or may not have one top-level wrapper folder (e.g. BTKeyboard/)
+          PROJECT_DIR=$(find extracted -mindepth 1 -maxdepth 1 -type d | head -n1)
+          if [ -z "$PROJECT_DIR" ]; then
+            PROJECT_DIR=extracted
+          fi
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Project dir resolved to: $PROJECT_DIR"
+          ls -la "$PROJECT_DIR"
+
       - name: Set up JDK 17
         uses: actions/setup-java@v5
         with:
@@ -24,19 +47,17 @@ jobs:
       - name: Accept Android SDK licenses
         run: yes | sdkmanager --licenses || true
 
-      # Provisions a real Gradle distribution itself (handles caching too),
-      # so we don't depend on a `gradle` binary already being on the runner
-      # and don't need a gradlew wrapper checked into the repo at all.
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.9
 
       - name: Build debug APK
+        working-directory: ${{ env.PROJECT_DIR }}
         run: gradle assembleDebug --stacktrace
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: btkeyboard-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
