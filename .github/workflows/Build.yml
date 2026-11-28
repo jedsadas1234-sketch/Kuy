@@ -20,34 +20,35 @@ jobs:
 
       - name: Find and unzip latest zip file
         run: |
+          rm -rf extracted apk-out
           mkdir -p extracted
-          LATEST_ZIP=$(ls -t *.zip 2>/dev/null | head -n 1)
+          LATEST_ZIP=$(find . -maxdepth 4 -not -path '*/.*' -name "*.zip" -printf '%T@ %p\n' | sort -nr | head -n 1 | cut -d' ' -f2-)
+          echo "LATEST_ZIP=$LATEST_ZIP"
           if [ -z "$LATEST_ZIP" ]; then
-            LATEST_ZIP=$(find . -maxdepth 3 -name "*.zip" -printf '%T@ %p\n' | sort -nr | head -n 1 | cut -d' ' -f2-)
+            echo "ERROR: No .zip file found in repository."
+            exit 1
           fi
-          echo "Using latest zip: $LATEST_ZIP"
-          test -n "$LATEST_ZIP"
           unzip -o "$LATEST_ZIP" -d extracted
+          ls -la extracted
+        *Verification:* ได้รายชื่อไฟล์ที่แตกออกมาในโฟลเดอร์ `extracted` โดยไม่ exit 1
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           java-version: '17'
           distribution: 'temurin'
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
 
       - name: Build Debug APK
         run: |
-          if [ -f "extracted/build.gradle.kts" ]; then
-            PROJ_DIR="extracted"
-          elif [ -f "extracted/BTKeyboard/build.gradle.kts" ]; then
-            PROJ_DIR="extracted/BTKeyboard"
-          else
-            PROJ_DIR=$(find extracted -maxdepth 2 -name "build.gradle.kts" -printf '%h\n' | head -n 1)
+          PROJ_DIR=$(find extracted -maxdepth 3 -name "build.gradle.kts" -not -path "*/app/*" -printf '%h\n' | head -n 1)
+          echo "PROJ_DIR=$PROJ_DIR"
+          if [ -z "$PROJ_DIR" ]; then
+            echo "ERROR: Root build.gradle.kts not found inside extracted zip."
+            exit 1
           fi
-          echo "Building project in: $PROJ_DIR"
           if [ -f "$PROJ_DIR/gradlew" ]; then
             chmod +x "$PROJ_DIR/gradlew"
             "$PROJ_DIR/gradlew" -p "$PROJ_DIR" assembleDebug --stacktrace
@@ -55,7 +56,8 @@ jobs:
             gradle -p "$PROJ_DIR" assembleDebug --stacktrace
           fi
           mkdir -p apk-out
-          find "$PROJ_DIR" -path "*/outputs/apk/debug/*.apk" -exec cp {} apk-out/ \;
+          find "$PROJ_DIR" -path "*/outputs/apk/debug/*.apk" -exec cp -v {} apk-out/ \;
+          ls -lh apk-out/
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
