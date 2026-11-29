@@ -96,13 +96,8 @@ jobs:
           echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
           ls -la
 
-          if [ -f ./gradlew ]; then
-            chmod +x ./gradlew
-            ./gradlew assembleDebug --stacktrace --info --no-daemon
-          else
-            echo "ERROR: gradlew not found in $PROJ_DIR"
-            exit 1
-          fi
+          # ไม่มี gradlew ใน zip ตั้งใจ - ใช้ `gradle` ที่ setup-gradle ติดตั้งให้แทน
+          gradle assembleDebug --stacktrace --info --no-daemon
 
           mkdir -p "$GITHUB_WORKSPACE/apk-out"
           find . -path "*/outputs/apk/debug/*.apk" -exec cp -v {} "$GITHUB_WORKSPACE/apk-out/" \;
