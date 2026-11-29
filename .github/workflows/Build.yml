@@ -15,8 +15,8 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Ensure unzip is available
-        run: command -v unzip >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y unzip)
+      - name: Ensure unzip + curl are available
+        run: command -v unzip >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y unzip curl)
 
       - name: Find and unzip latest zip file
         run: |
@@ -29,6 +29,7 @@ jobs:
             exit 1
           fi
           unzip -o "$LATEST_ZIP" -d extracted
+          echo "--- extracted tree (depth 3) ---"
           find extracted -maxdepth 3 -type f | head -50
 
       - name: Set up JDK 17
@@ -37,8 +38,34 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Set up Android SDK (manual, no legacy 'tools' package)
+        run: |
+          set -e
+          export ANDROID_HOME="$HOME/android-sdk"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+
+          echo "Downloading Android command-line tools..."
+          curl -sSLo /tmp/cmdtools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          unzip -q /tmp/cmdtools.zip -d "$ANDROID_HOME/cmdline-tools"
+          mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest" || true
+
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+
+          echo "Accepting licenses..."
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+
+          echo "Installing required SDK packages..."
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-34" \
+            "build-tools;34.0.0" \
+            --sdk_root="$ANDROID_HOME"
+
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v5
@@ -57,19 +84,29 @@ jobs:
 
       - name: Build Debug APK
         run: |
+          set -e
           PROJ_DIR="${{ steps.locate.outputs.PROJ_DIR }}"
           cd "$PROJ_DIR"
+
+          # สร้าง local.properties ชี้ SDK
           echo "sdk.dir=$ANDROID_HOME" > local.properties
+
+          # debug: ดู environment + ไฟล์ในโปรเจกต์
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
           ls -la
+
           if [ -f ./gradlew ]; then
             chmod +x ./gradlew
             ./gradlew assembleDebug --stacktrace --info --no-daemon
           else
-            echo "ERROR: gradlew not found"
+            echo "ERROR: gradlew not found in $PROJ_DIR"
             exit 1
           fi
+
           mkdir -p "$GITHUB_WORKSPACE/apk-out"
           find . -path "*/outputs/apk/debug/*.apk" -exec cp -v {} "$GITHUB_WORKSPACE/apk-out/" \;
+          echo "--- APKs collected ---"
           ls -lh "$GITHUB_WORKSPACE/apk-out/"
 
       - name: Upload APK artifact
